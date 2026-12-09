@@ -1,0 +1,48 @@
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 20px;
+  box-sizing: border-box;
+  background: #1e1e2e;
+  color: white;
+}
+
+.chat-display {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px;
+  background: #29293d;
+  border-radius: 12px;
+  margin-bottom: 15px;
+}
+
+.chat-display p {
+  background: #41415c;
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+
+.chat-input {
+  display: flex;
+  gap: 10px;
+}
+
+.chat-input input {
+  flex: 1;
+  padding: 14px;
+  border-radius: 8px;
+  border: none;
+  font-size: 16px;
+}
+
+.chat-input button {
+  padding: 14px 22px;
+  border: none;
+  border-radius: 8px;
+  background: #7777ee;
+  color: white;
+  cursor: pointer;
+}
