@@ -1,17 +1,27 @@
 
 import os from 'node:os'
 import fs from 'node:fs'
+import { AI_CONFIG } from '../../global/constante.js'
 
 export function getSystemInfo() {
+   const total = os.totalmem();
+  const free = os.freemem();
+  const used = total - free;
   return {
     os: os.platform(),
     osVersion: os.release(),
     architecture: os.arch(),
     processor: os.cpus()[0].model,
-    ramTotal: Math.round(
-      os.totalmem() / (1024 ** 3) * 100
-    ) / 100
+    ramTotal: Math.round(total / (1024 ** 3) * 100) / 100,
+    ramUsed: Math.round(used / (1024 ** 3) * 100) / 100,
+    ramFree: Math.round(free / (1024 ** 3) * 100) / 100,
+
+    ramUsagePercent: Math.round((used / total) * 100)
   }
+}
+
+export function getAIInfo(){
+  return AI_CONFIG
 }
 
 // Informations sur le disque

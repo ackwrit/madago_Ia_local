@@ -119,6 +119,7 @@ function createWindow() {
   })
 
   mainWindow.loadURL('http://127.0.0.1:5173')
+  mainWindow.webContents.openDevTools()
 }
 
 // Démarrer l'application
