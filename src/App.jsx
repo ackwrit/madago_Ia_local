@@ -4,6 +4,8 @@ import './App.css'
 import { sendMessage as askOllama } from './services/ollama-service.js'
 import {AGENT_URL, AI_CONFIG} from '../global/constante.js'
 import { getSystemInfo } from '../electron/agents/system-agent.js'
+import { getWeatherImage } from './services/weather-icon.js'
+
 
 function App() {
    console.log('APP : composant exécuté')
@@ -13,6 +15,7 @@ function App() {
   const [systemData,setsystemData] = useState();
   const [time,settime] = useState();
   const [disk,setdisk] = useState();
+  const [meteo,setmeteo] = useState();
 
   useEffect(()=>{
     console.log('APP : useEffect exécuté')
@@ -23,6 +26,22 @@ function App() {
 async function init() {
   console.log('1 - Init démarrée')
   console.log('2 - AGENT_URL :', AGENT_URL)
+   try {
+    const responseMeteo = await fetch(`${AGENT_URL}/get-weather`)
+
+
+    console.log('3 - Réponse serveur :', responseMeteo.status)
+
+    const dataMeteo = await responseMeteo.json()
+
+    console.log('4 - Valeur des données Météo :', dataMeteo)
+    setmeteo(dataMeteo);
+
+    
+
+  } catch (error) {
+    console.error('Erreur init :', error)
+  }
 
   try {
     const response = await fetch(`${AGENT_URL}/system-info`)
@@ -125,7 +144,8 @@ return (
   <div className="app">
 
     {/* SIDEBAR : IDENTITÉ DE L'ASSISTANTE */}
-    <aside className="assistant-panel">
+   
+       <aside className="assistant-panel">
 
       <div className="brand">
         <div className="brand-icon">✦</div>
@@ -137,6 +157,43 @@ return (
         <strong>{time?.date || 'Date indisponible'}</strong>
         
       </div>
+
+
+       {/* METEO */}
+<div className="date-card">
+  <span>{meteo?.location?.city?.toUpperCase()}</span>
+
+  <div className="weather-info">
+
+    {/* GAUCHE : ICONE ET TEMPERATURES */}
+    <div className="weather-main">
+      <img src={getWeatherImage(meteo?.current?.weatherCode)} alt={meteo?.current?.description} width={60} height={60}/>
+      {/*
+      <img src={weatherImage} alt="Météo" />
+      */}
+
+      <strong>
+        {meteo?.current?.temperature != null
+          ? `${meteo.current.temperature} °C`
+          : '-- °C'}
+      </strong>
+
+      <span>
+        {meteo?.daily?.temperatureMin?.[0]}° /
+        {meteo?.daily?.temperatureMax?.[0]}°
+      </span>
+    </div>
+
+    {/* DROITE : DESCRIPTION */}
+    <div className="weather-description">
+      {meteo?.current?.description}
+    </div>
+
+  </div>
+</div>
+
+
+
 
       <div className="avatar-section">
         <div className="avatar-glow"></div>
@@ -175,15 +232,13 @@ return (
                 ? `${(systemData.ramTotal).toFixed(1)} Go`
                 : '--'}
             </strong>
-            <small>
+            { /*<small>
               {systemData?.ramFree != null
                 ? `${(systemData.ramFree).toFixed(1)} Go disponibles`
                 : ''}
-            </small>
+            </small>*/}
           </div>
-          <div>
-            <p>{systemData.ramUsagePercent} %</p>
-          </div>
+        
         </div>
 
         <div className="resource-card">
@@ -214,6 +269,9 @@ return (
       </div>
 
     </aside>
+
+   
+   
 
 
     {/* ZONE DE CONVERSATION */}

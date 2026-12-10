@@ -13,6 +13,7 @@
     "app": "concurrently -k \"vite --host 127.0.0.1\" \"node server/agent-service.js\" \"wait-on http://127.0.0.1:5173 && electron electron/main.js\""
   },
   "dependencies": {
+    "@meteocons/svg": "^0.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

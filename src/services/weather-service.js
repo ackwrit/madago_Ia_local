@@ -4,7 +4,6 @@ import {
     getCity
 } from "../../electron/agents/location-agent.js";
 
-// Traduction des codes météo WMO
 function getWeatherDescription(code) {
     const descriptions = {
         0: "Ciel dégagé",
@@ -39,6 +38,7 @@ function getWeatherDescription(code) {
 
     return descriptions[code] || "Conditions météorologiques inconnues";
 }
+
 
 export async function getMeteo() {
     try {
