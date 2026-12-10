@@ -5,6 +5,7 @@ import { sendMessage as askOllama } from './services/ollama-service.js'
 import {AGENT_URL, AI_CONFIG} from '../global/constante.js'
 import { getSystemInfo } from '../electron/agents/system-agent.js'
 import { getWeatherImage } from './services/weather-icon.js'
+import Avatar from './components/avatar/Avatar.jsx'
 
 
 function App() {
@@ -199,11 +200,7 @@ return (
         <div className="avatar-glow"></div>
 
         <div className="avatar-frame">
-          <img
-            src="/images/assistant-avatar.png"
-            alt="Avatar de l'assistante"
-            className="assistant-avatar"
-          />
+          <Avatar/>
         </div>
 
         <div className="assistant-identity">

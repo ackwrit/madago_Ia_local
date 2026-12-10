@@ -14,8 +14,10 @@
   },
   "dependencies": {
     "@meteocons/svg": "^0.1.0",
+    "@pixiv/three-vrm": "^3.6.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
