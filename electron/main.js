@@ -1,12 +1,18 @@
 
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { getSystemInfo } from './agents/system-agent.js'
+
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
 
 let mainWindow
 let ollamaProcess = null
 let ownsOllama = false
-const MODEL = 'llama3.2:3b'
-
+const MODEL = 'llama3.2:latest'
 
 // Vérifier si Ollama répond déjà
 async function isOllamaRunning() {
@@ -48,8 +54,7 @@ async function startOllama() {
   throw new Error('Ollama ne répond pas après 30 secondes.')
 }
 
-
-
+// Charger le modèle en mémoire
 async function loadModel() {
   console.log(`Chargement de ${MODEL}...`)
 
@@ -73,12 +78,44 @@ async function loadModel() {
   console.log(`${MODEL} est chargé !`)
 }
 
+// Recevoir un message de React et interroger Ollama
+ipcMain.handle('send-message', async (event, message) => {
+  try {
+    const response = await fetch('http://127.0.0.1:11434/api/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        prompt: message,
+        stream: false
+      })
+    })
+
+    if (!response.ok) {
+      throw new Error('Erreur lors de la communication avec Ollama.')
+    }
+
+    const data = await response.json()
+
+    return data.response
+  } catch (error) {
+    console.error('Erreur lors de l’envoi du message :', error)
+    throw error
+  }
+})
 
 // Créer la fenêtre
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1000,
-    height: 700
+    height: 700,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
   })
 
   mainWindow.loadURL('http://127.0.0.1:5173')
