@@ -46,8 +46,18 @@ export function getDiskInfo() {
 export function getDateTime() {
   const now = new Date()
 
+  const weekday = now.toLocaleDateString('fr-FR', {
+    weekday: 'long'
+  })
+
+  const date = now.toLocaleDateString('fr-FR')
+
   return {
-    date: now.toLocaleDateString('fr-FR'),
+    weekday: weekday,
+    dayOfWeek: now.getDay(),
+    date: date,
+    fullDate: `${weekday} ${date}`,
+    dateISO: now.toISOString(),
     time: now.toLocaleTimeString('fr-FR'),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
   }

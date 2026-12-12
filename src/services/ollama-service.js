@@ -1,8 +1,396 @@
-import {OLLAMA_URL,AGENT_URL,MODEL} from '/global/constante.js'
 
+import { OLLAMA_URL, AGENT_URL, MODEL } from '/global/constante.js'
 
+// Historique des échanges en langage naturel.
+const conversationHistory = []
 
+// Opérations en attente de confirmation.
+let pendingDelete = null
+let pendingMove = null
+let pendingCreateAfterDelete = null
 
+// Dernier dossier parent consulté.
+let lastListedParent = ''
+
+const SYSTEM_PROMPT = `
+Tu es un assistant IA local.
+
+IDENTITÉ :
+- Pour toute question concernant ton identité, ton nom, ta version,
+  ton modèle ou ton créateur, appelle obligatoirement getAIInfo.
+- Utilise les informations retournées par cet outil.
+- N'invente jamais ces informations.
+
+MÉTÉO :
+- Pour toute question météorologique, utilise obligatoirement getMeteo.
+- Utilise exclusivement les résultats de getMeteo pour les données météo.
+- Donne la température actuelle et la description météo.
+- Ajoute les températures minimale et maximale du jour.
+- Ne liste pas les prévisions de la semaine spontanément.
+- Si l'utilisateur demande demain, réponds uniquement avec les prévisions de demain.
+- Ne communique pas les codes météo.
+
+CAPACITÉS :
+- Tu peux consulter les informations système avec les agents disponibles.
+- Tu peux récupérer la date et l'heure.
+- Tu peux récupérer les informations météorologiques.
+- Tu peux répondre aux questions générales grâce à ton modèle.
+- Tu peux gérer les dossiers avec les outils disponibles.
+- Tu ne peux travailler que dans le dossier d'échange autorisé.
+- N'invente jamais une action ou un résultat.
+
+GESTION DES DOSSIERS :
+- Le dossier d'échange autorisé constitue la racine.
+- Sans indication de dossier parent, travaille à la racine.
+- Si l'utilisateur indique un dossier parent, transmets son nom exact.
+- Pour créer un dossier dans un sous-dossier, utilise parentFolder.
+- Pour renommer ou supprimer un sous-dossier, indique également son parentFolder.
+- Pour déplacer un dossier, utilise moveFolder.
+- Pour déplacer un dossier sans source explicitement indiquée,
+  utilise le dernier dossier parent consulté si celui-ci est connu.
+- deleteFolder ne supprime que les dossiers vides.
+- Si un outil renvoie success:false, explique l'erreur.
+- N'annonce jamais une opération réussie sans résultat positif de l'outil.
+- N'invente jamais de noms de dossiers.
+- Ne mélange jamais les dossiers de la racine avec ceux d'un sous-dossier.
+
+CONFIRMATIONS :
+- Une suppression nécessite une confirmation.
+- Un déplacement nécessite une confirmation.
+- Si l'utilisateur confirme, l'opération doit concerner exactement
+  le dossier et les emplacements de la demande initiale.
+- Ne remplace jamais le nom du dossier par « oui ».
+- Ne prétends jamais qu'une opération a réussi sans résultat positif.
+
+RÈGLES DE RÉPONSE :
+- Réponds naturellement et de manière concise.
+- Une réponse simple doit tenir en 1 à 3 phrases.
+- N'invente jamais de résultat d'outil.
+- N'affiche pas de JSON ou de pseudo-appel d'outil à l'utilisateur.
+`
+
+function parseToolArguments(tool) {
+  const args = tool?.function?.arguments
+
+  if (typeof args === 'string') {
+    return JSON.parse(args)
+  }
+
+  return args && typeof args === 'object' ? args : {}
+}
+
+async function fetchAgentJson(url, options) {
+  const response = await fetch(url, options)
+  const result = await response.json()
+
+  if (!response.ok) {
+    throw new Error(
+      result.message || result.error || `Erreur agent (${response.status})`
+    )
+  }
+
+  return result
+}
+
+function addToolResult(messages, toolName, result) {
+  messages.push({
+    role: 'tool',
+    tool_name: toolName,
+    content: JSON.stringify(result)
+  })
+}
+
+// --------------------------------------------------
+// GESTION DIRECTE DES DOSSIERS
+// --------------------------------------------------
+
+async function getFolders(parentFolder = '') {
+  const query = parentFolder
+    ? `?parentFolder=${encodeURIComponent(parentFolder)}`
+    : ''
+
+  return fetchAgentJson(`${AGENT_URL}/list-folders${query}`)
+}
+
+// Récupère les dossiers ET les fichiers d'un emplacement.
+async function getFolderContents(folderPath = '') {
+  const query = folderPath
+    ? `?folderPath=${encodeURIComponent(folderPath)}`
+    : ''
+
+  return fetchAgentJson(
+    `${AGENT_URL}/list-folder-contents${query}`
+  )
+}
+
+// Construit le chemin relatif du dossier à examiner.
+function buildFolderPath(folderName, parentFolder = '') {
+  return parentFolder
+    ? `${parentFolder}/${folderName}`
+    : folderName
+}
+
+// Présente le contenu d'un dossier à l'utilisateur.
+function formatFolderContents(contents) {
+  const folders = Array.isArray(contents.folders)
+    ? contents.folders
+    : []
+
+  const files = Array.isArray(contents.files)
+    ? contents.files
+    : []
+
+  if (folders.length === 0 && files.length === 0) {
+    return 'Le dossier est vide.'
+  }
+
+  let answer = ''
+
+  if (folders.length > 0) {
+    answer += `Sous-dossiers (${folders.length}) : ${folders.join(', ')}. `
+  }
+
+  if (files.length > 0) {
+    answer += `Fichiers (${files.length}) : ${files.join(', ')}.`
+  }
+
+  return answer.trim()
+}
+
+async function removeFolder(folderName, parentFolder = '') {
+  return fetchAgentJson(`${AGENT_URL}/delete-folder`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      folderName,
+      parentFolder
+    })
+  })
+}
+
+async function createFolderRequest(folderName, parentFolder = '') {
+  return fetchAgentJson(`${AGENT_URL}/create-folder`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      folderName,
+      parentFolder
+    })
+  })
+}
+
+async function moveFolderRequest(
+  folderName,
+  sourceParent = '',
+  destinationParent = ''
+) {
+  return fetchAgentJson(`${AGENT_URL}/move-folder`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      folderName,
+      sourceParent,
+      destinationParent
+    })
+  })
+}
+
+function cleanFolderName(name) {
+  return name
+    .trim()
+    .replace(/^["'«]+|["'»]+$/g, '')
+    .replace(/[?.!,;]+$/g, '')
+    .trim()
+}
+
+// --------------------------------------------------
+// DÉTECTION DES DEMANDES
+// --------------------------------------------------
+
+function extractDeleteRequest(message) {
+  const match = message.match(
+    /(?:supprimer|supprime|effacer|efface|éliminer|élimine|retirer|retire)\s+(?:(?:le|un)\s+)?(?:dossier\s+)?(.+)/i
+  )
+
+  if (!match) return null
+
+  let value = match[1].trim()
+  let parentFolder = ''
+
+  // Retire une éventuelle deuxième action.
+  value = value.replace(
+    /\s+et\s+(?:créer|crée|creer|cree|ajouter|ajoute)\s+(?:un\s+)?dossier\s+.+$/i,
+    ''
+  )
+
+  const parentMatch = value.match(
+    /^(.+?)\s+dans\s+(?:le\s+dossier\s+)?(.+)$/i
+  )
+
+  if (parentMatch) {
+    value = parentMatch[1]
+    parentFolder = cleanFolderName(parentMatch[2])
+  }
+
+  const folderName = cleanFolderName(value)
+
+  if (!folderName) return null
+
+  return {
+    folderName,
+    parentFolder
+  }
+}
+
+function extractCreateAfterDelete(message) {
+  const match = message.match(
+    /\bet\s+(?:créer|crée|creer|cree|ajouter|ajoute)\s+(?:un\s+)?dossier\s+(.+)$/i
+  )
+
+  if (!match) return null
+
+  const folderName = cleanFolderName(match[1])
+
+  return folderName ? { folderName } : null
+}
+
+function extractMoveRequest(message) {
+  const match = message.match(
+    /(?:déplacer|deplacer|transférer|transferer|bouger)\s+(?:le\s+)?dossier\s+(.+)/i
+  )
+
+  if (!match) return null
+
+  let value = match[1].trim()
+  let sourceParent = lastListedParent
+  let destinationParent = ''
+
+  const explicitSource = value.match(
+    /^(.+?)\s+(?:depuis|de)\s+(.+?)\s+(?:vers|dans)\s+(.+)$/i
+  )
+
+  if (explicitSource) {
+    value = explicitSource[1]
+    sourceParent = cleanFolderName(explicitSource[2])
+    destinationParent = cleanFolderName(explicitSource[3])
+  } else {
+    const destinationMatch = value.match(
+      /^(.+?)\s+(?:vers|dans)\s+(.+)$/i
+    )
+
+    if (!destinationMatch) return null
+
+    value = destinationMatch[1]
+    destinationParent = cleanFolderName(destinationMatch[2])
+  }
+
+  const folderName = cleanFolderName(value)
+
+  if (!folderName || !destinationParent) return null
+
+  return {
+    folderName,
+    sourceParent,
+    destinationParent
+  }
+}
+
+// Reconnaît les confirmations simples et détaillées.
+function isConfirmation(message) {
+  return /^(oui|ok|okay|d'accord|confirme|je confirme|vas-y|allez-y)(?:[\s,]+(?:je confirme|la suppression|le déplacement|supprime|déplace|deplace|vas-y|allez-y))?[.! ]*$/i
+    .test(message.trim())
+}
+
+function isRefusal(message) {
+  return /^(non|non merci|annule|annuler|je refuse|laisse tomber)[.! ]*$/i
+    .test(message.trim())
+}
+
+// --------------------------------------------------
+// CONSULTATION ET COMPTAGE DES DOSSIERS
+// --------------------------------------------------
+
+function isFolderQuestion(message) {
+  const text = message.toLowerCase()
+
+  const asksAboutFolders =
+    /dossier|dossiers|sous-dossier|sous-dossiers/.test(text)
+
+  const asksForInformation =
+    /combien|nombre|liste|quels|quelles|quel|quelle|noms|nom|existe|autre|autres|donne|donner|affiche|afficher/.test(text)
+
+  return asksAboutFolders && asksForInformation
+}
+
+function extractParentFolders(message) {
+  const match = message.match(/\bdans\s+(.+?)\s*[?.!]*$/i)
+
+  if (!match) return ['']
+
+  let value = match[1].trim()
+
+  value = value.replace(/^(?:le|la|les)\s+dossiers?\s+/i, '')
+  value = value.replace(/^(?:le|la|les)\s+/i, '')
+  value = value.replace(/[?.!]+$/g, '').trim()
+
+  if (!value) return ['']
+
+  return value
+    .split(/\s+et\s+/i)
+    .map(name => cleanFolderName(name))
+    .filter(Boolean)
+}
+
+function formatFolderResult(parentFolder, result) {
+  if (!result || result.success === false) {
+    return `Je n'ai pas pu consulter ${parentFolder || 'le dossier racine'} : ${
+      result?.message || 'erreur inconnue'
+    }.`
+  }
+
+  const folders = Array.isArray(result.folders)
+    ? result.folders
+    : []
+
+  const location = parentFolder
+    ? `dans le dossier "${parentFolder}"`
+    : 'à la racine'
+
+  if (folders.length === 0) {
+    return `Il n'y a aucun dossier ${location}.`
+  }
+
+  const names = folders.map(name => `- ${name}`).join('\n')
+
+  return `Il y a ${folders.length} dossier(s) ${location} :\n${names}`
+}
+
+async function answerFolderQuestion(message) {
+  const parentFolders = extractParentFolders(message)
+  const answers = []
+
+  for (const parentFolder of parentFolders) {
+    const result = await getFolders(parentFolder)
+
+    if (result.success) {
+      lastListedParent = parentFolder
+    }
+
+    answers.push(formatFolderResult(parentFolder, result))
+  }
+
+  return answers.join('\n\n')
+}
+
+// --------------------------------------------------
+// OUTILS OLLAMA
+// --------------------------------------------------
 
 const tools = [
   {
@@ -18,217 +406,541 @@ const tools = [
     }
   },
   {
-  type: 'function',
-  function: {
-    name: 'getDiskInfo',
-    description: 'Récupère la capacité totale, utilisée et disponible du disque système.',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
+    type: 'function',
+    function: {
+      name: 'getDiskInfo',
+      description: 'Récupère la capacité totale, utilisée et disponible du disque système.',
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
+      }
     }
-  }
-},
-{
-  type: 'function',
-  function: {
-    name: 'getDateTime',
-    description: 'Récupère la date, l heure et le fuseau horaire local.',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
-    }
-  }
-},
-
-{
-  type: 'function',
-  function: {
-    name: 'getCountry',
-    description: 'Récupère le pays où se trouve actuellement l ordinateur.',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
-    }
-  }
-},
-{
-  type: 'function',
-  function: {
-    name: 'getCity',
-    description: 'Récupère la ville et la région où se trouve actuellement l ordinateur.',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
-    }
-  }
-},
-{
-  type: 'function',
-  function: {
-    name: 'getCoordinates',
-    description: 'Récupère les coordonnées géographiques estimées : latitude et longitude.',
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
-    }
-  }
-},
-
-{
-  type: 'function',
-  function: {
-    name: 'getAIInfo',
-    description: "Récupère les informations de l'intelligence artificielle",
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
-    }
-  }
-},
-
-{
-  type: 'function',
-  function: {
-    name: 'getMeteo',
-    description: `Récupère les conditions météorologiques actuelles
-      et les prévisions pour la localisation actuelle
-      de l'ordinateur.
-
-      À utiliser pour toute question sur la météo
-      actuelle ou les prévisions météorologiques.`,
-    parameters: {
-      type: 'object',
-      properties: {},
-      required: []
-    }
-  }
-},
-
-
-  
-
-
-
-]
-
-export async function sendMessage(message) {
-  const messages = [
-  {
-    role: 'system',
-    content: `
-      Tu es un assistant IA local.
-
-      Pour toute question concernant ton identité,
-      ton nom, ta version, ton modèle ou ton créateur,
-      tu dois obligatoirement appeler l'outil getAIInfo.
-
-      Tu dois utiliser les informations retournées
-      par cet outil et ne jamais inventer ces informations.
-
-
-
-  
-    Pour toute question météorologique,
-    tu dois utiliser getMeteo.
-
-
-    Lorsque l'utilisateur demande ce que tu peux faire :
-
-- Présente uniquement les fonctionnalités réellement
-  disponibles dans ton environnement.
-- Tu peux utiliser les informations système accessibles
-  par tes agents.
-- Tu peux récupérer la date et l'heure.
-- Tu peux récupérer les informations météorologiques.
-- Tu peux répondre aux questions générales grâce à ton modèle.
-- Tu ne peux pas créer, modifier ou supprimer des fichiers
-  et des dossiers.
-- Ne prétends jamais pouvoir naviguer sur Internet,
-  installer des logiciels ou contrôler l'ordinateur
-  sans disposer d'un agent correspondant.
-
-    RÈGLES DE RÉPONSE :
-
-    - Réponds naturellement et de manière concise.
-    - Une réponse simple doit tenir en 1 à 3 phrases.
-    - Donne la température actuelle et la description météo.
-    - Ajoute les températures minimale et maximale du jour.
-    - Ne liste pas les prévisions de la semaine spontanément.
-    - Ne communique pas les codes météo.
-    - Ne détaille pas les données techniques sans demande.
-    - Si l'utilisateur demande demain, réponds uniquement
-      avec les prévisions de demain.
-    - Développe uniquement si l'utilisateur le demande.
-
-    N'invente jamais de données météorologiques.
-    Utilise exclusivement les résultats de getMeteo.
-    
-    
-    RÈGLES STRICTES SUR TES CAPACITÉS :
-
-Tu ne disposes que des fonctionnalités explicitement
-mises à ta disposition par le système.
-
-Tu ne possèdes actuellement aucun outil permettant
-de créer, modifier ou supprimer des fichiers et dossiers.
-
-INTERDICTIONS ABSOLUES :
-
-- Ne génère jamais de JSON représentant une commande.
-- Ne génère jamais de pseudo-appel d'outil.
-- N'invente jamais des fonctions comme mkdir, createFile,
-  deleteFile ou toute autre commande système.
-- Ne prétends jamais exécuter une action sur l'ordinateur.
-- Ne simule jamais le résultat d'une action.
-
-Si l'utilisateur demande une opération que tu ne peux
-pas effectuer, réponds simplement que cette fonctionnalité
-n'est pas encore disponible.
-
-Tu dois répondre en langage naturel uniquement.
-Si tu ne peux pas effectuer une action, reconnais-le.
-
-GESTION DES FICHIERS ET DOSSIERS :
-
-- Tu ne peux actuellement créer, modifier ou supprimer
-  aucun fichier ni dossier sur cet ordinateur.
-- Si l'utilisateur te demande de créer un fichier,
-  tu dois lui expliquer directement que cette fonctionnalité
-  n'est pas encore disponible.
-- Ne demande pas le nom, le chemin ou le contenu du fichier
-  puisque tu ne peux pas effectuer cette opération.
-- Ne déclenche jamais une autre fonction pour répondre
-  à une demande de création de fichier ou de dossier.
-- Ne propose jamais de fausse commande ou de faux appel d'outil.
-- Ne réponds pas avec des informations système lorsque
-  l'utilisateur demande une opération sur un fichier.
-
-  GESTION DU CONTEXTE :
-
-- Une question courte peut dépendre de la demande précédente.
-- Tu dois toujours tenir compte des derniers messages
-  de la conversation pour comprendre l'intention.
-- Si l'utilisateur dit « et un dossier ? » après avoir
-  demandé la création d'un fichier, comprends qu'il
-  demande si tu peux créer un dossier.
-- Ne change pas de sujet sans raison.
-- Ne réponds pas à une question sur ton identité si
-  l'utilisateur ne t'interroge pas sur ton identité.
-    `
   },
   {
-    role: 'user',
-    content: message
+    type: 'function',
+    function: {
+      name: 'getDateTime',
+      description: "Récupère la date, l'heure et le fuseau horaire local.",
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getCountry',
+      description: "Récupère le pays où se trouve actuellement l'ordinateur.",
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getCity',
+      description: "Récupère la ville et la région où se trouve actuellement l'ordinateur.",
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getCoordinates',
+      description: "Récupère les coordonnées géographiques estimées : latitude et longitude.",
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getAIInfo',
+      description: "Récupère les informations de l'intelligence artificielle.",
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getMeteo',
+      description: "Récupère les conditions météorologiques actuelles et les prévisions.",
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'listFolders',
+      description: "Liste les dossiers présents à la racine ou dans un sous-dossier.",
+      parameters: {
+        type: 'object',
+        properties: {
+          parentFolder: {
+            type: 'string',
+            description: 'Chemin relatif du dossier parent. Vide pour la racine.'
+          }
+        },
+        required: []
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'createFolder',
+      description: "Crée un dossier à la racine ou dans un sous-dossier existant.",
+      parameters: {
+        type: 'object',
+        properties: {
+          folderName: {
+            type: 'string',
+            description: 'Nom du nouveau dossier.'
+          },
+          parentFolder: {
+            type: 'string',
+            description: 'Chemin relatif du dossier parent. Vide pour la racine.'
+          }
+        },
+        required: ['folderName']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'renameFolder',
+      description: "Renomme un dossier à la racine ou dans un sous-dossier.",
+      parameters: {
+        type: 'object',
+        properties: {
+          oldName: {
+            type: 'string',
+            description: 'Nom actuel du dossier.'
+          },
+          newName: {
+            type: 'string',
+            description: 'Nouveau nom du dossier.'
+          },
+          parentFolder: {
+            type: 'string',
+            description: 'Chemin relatif du dossier parent. Vide pour la racine.'
+          }
+        },
+        required: ['oldName', 'newName']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'moveFolder',
+      description: "Déplace un dossier vers un autre dossier existant.",
+      parameters: {
+        type: 'object',
+        properties: {
+          folderName: {
+            type: 'string',
+            description: 'Nom du dossier à déplacer.'
+          },
+          sourceParent: {
+            type: 'string',
+            description: 'Dossier parent actuel. Vide pour la racine.'
+          },
+          destinationParent: {
+            type: 'string',
+            description: 'Dossier de destination. Vide pour la racine.'
+          }
+        },
+        required: ['folderName', 'destinationParent']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'deleteFolder',
+      description: "Supprime un dossier vide. Une confirmation utilisateur est nécessaire.",
+      parameters: {
+        type: 'object',
+        properties: {
+          folderName: {
+            type: 'string',
+            description: 'Nom du dossier à supprimer.'
+          },
+          parentFolder: {
+            type: 'string',
+            description: 'Chemin relatif du dossier parent. Vide pour la racine.'
+          }
+        },
+        required: ['folderName']
+      }
+    }
   }
 ]
 
-  // Première demande à Llama
+// --------------------------------------------------
+// EXÉCUTION DES OUTILS
+// --------------------------------------------------
+
+async function executeTool(tool, messages) {
+  const toolName = tool.function.name
+  const args = parseToolArguments(tool)
+  let result
+
+  switch (toolName) {
+    case 'getSystemInfo':
+      result = await fetchAgentJson(`${AGENT_URL}/system-info`)
+      break
+
+    case 'getDiskInfo':
+      result = await fetchAgentJson(`${AGENT_URL}/disk-info`)
+      break
+
+    case 'getDateTime':
+      result = await fetchAgentJson(`${AGENT_URL}/date-time`)
+      break
+
+    case 'getCountry':
+      result = await fetchAgentJson(`${AGENT_URL}/country`)
+      break
+
+    case 'getCity':
+      result = await fetchAgentJson(`${AGENT_URL}/city`)
+      break
+
+    case 'getCoordinates':
+      result = await fetchAgentJson(`${AGENT_URL}/coordinates`)
+      break
+
+    case 'getAIInfo':
+      result = await fetchAgentJson(`${AGENT_URL}/ai-info`)
+      break
+
+    case 'getMeteo':
+      result = await fetchAgentJson(`${AGENT_URL}/get-weather`)
+      break
+
+    case 'listFolders':
+      result = await getFolders(args.parentFolder || '')
+      break
+
+    case 'createFolder':
+      result = await createFolderRequest(
+        args.folderName,
+        args.parentFolder || ''
+      )
+      break
+
+    case 'renameFolder':
+      result = await fetchAgentJson(`${AGENT_URL}/rename-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          oldName: args.oldName,
+          newName: args.newName,
+          parentFolder: args.parentFolder || ''
+        })
+      })
+      break
+
+    case 'moveFolder':
+    case 'deleteFolder':
+      result = {
+        success: false,
+        message: 'Cette opération doit être confirmée directement par l’utilisateur.'
+      }
+      break
+
+    default:
+      result = {
+        success: false,
+        message: `Outil inconnu : ${toolName}`
+      }
+  }
+
+  addToolResult(messages, toolName, result)
+}
+
+// --------------------------------------------------
+// CONVERSATION
+// --------------------------------------------------
+
+export async function sendMessage(message) {
+  const userMessage = message.trim()
+
+  // 1. Confirmation d'une suppression.
+  if (pendingDelete) {
+    if (isConfirmation(userMessage)) {
+      const action = { ...pendingDelete }
+      const createAfterDelete = pendingCreateAfterDelete
+
+      // Réinitialisation immédiate pour empêcher les boucles.
+      pendingDelete = null
+      pendingCreateAfterDelete = null
+
+      try {
+        // Vérification complète du contenu juste avant suppression.
+        const folderPath = buildFolderPath(
+          action.folderName,
+          action.parentFolder
+        )
+
+        const contents = await getFolderContents(folderPath)
+
+        if (!contents.success) {
+          return `Je n'ai pas pu vérifier le contenu de "${action.folderName}" : ${
+            contents.message || 'erreur inconnue'
+          }. La suppression n'a pas été lancée.`
+        }
+
+        const totalCount = Number(contents.totalCount) || 0
+
+        if (totalCount > 0) {
+          return `Le dossier "${action.folderName}" contient maintenant des éléments. La suppression est annulée. ${formatFolderContents(contents)}`
+        }
+
+        // Suppression effective.
+        const result = await removeFolder(
+          action.folderName,
+          action.parentFolder
+        )
+
+        if (!result.success) {
+          return `Je n'ai pas pu supprimer le dossier "${action.folderName}" : ${
+            result.message || 'opération impossible.'
+          }`
+        }
+
+        // Vérification après suppression.
+        const after = await getFolders(action.parentFolder)
+
+        if (
+          after.success &&
+          Array.isArray(after.folders) &&
+          after.folders.includes(action.folderName)
+        ) {
+          return `La suppression de "${action.folderName}" n'a pas été confirmée : le dossier apparaît toujours dans son emplacement d'origine.`
+        }
+
+        let answer = result.message ||
+          `Le dossier "${action.folderName}" a bien été supprimé.`
+
+        // Si une création était demandée après la suppression.
+        if (createAfterDelete) {
+          const createResult = await createFolderRequest(
+            createAfterDelete.folderName,
+            ''
+          )
+
+          if (createResult.success) {
+            answer += ` Le dossier "${createAfterDelete.folderName}" a également été créé à la racine.`
+          } else {
+            answer += ` En revanche, je n'ai pas pu créer le dossier "${createAfterDelete.folderName}" : ${
+              createResult.message || 'opération impossible.'
+            }`
+          }
+        }
+
+        return answer
+
+      } catch (error) {
+        return `La suppression du dossier "${action.folderName}" a échoué : ${error.message}`
+      }
+    }
+
+    if (isRefusal(userMessage)) {
+      pendingDelete = null
+      pendingCreateAfterDelete = null
+      return 'D’accord, la suppression a été annulée.'
+    }
+
+    return `La suppression du dossier "${pendingDelete.folderName}" est toujours en attente. Réponds "oui" pour confirmer ou "non" pour annuler.`
+  }
+
+  // 2. Confirmation d'un déplacement.
+  if (pendingMove) {
+    if (isConfirmation(userMessage)) {
+      const action = { ...pendingMove }
+
+      // Réinitialisation immédiate.
+      pendingMove = null
+
+      try {
+        const result = await moveFolderRequest(
+          action.folderName,
+          action.sourceParent,
+          action.destinationParent
+        )
+
+        if (!result.success) {
+          return `Je n'ai pas pu déplacer le dossier "${action.folderName}" : ${
+            result.message || 'opération impossible.'
+          }`
+        }
+
+        // Vérifie les deux emplacements après déplacement.
+        const [sourceResult, destinationResult] = await Promise.all([
+          getFolders(action.sourceParent),
+          getFolders(action.destinationParent)
+        ])
+
+        const stillInSource =
+          sourceResult.success &&
+          Array.isArray(sourceResult.folders) &&
+          sourceResult.folders.includes(action.folderName)
+
+        const foundInDestination =
+          destinationResult.success &&
+          Array.isArray(destinationResult.folders) &&
+          destinationResult.folders.includes(action.folderName)
+
+        if (stillInSource && !foundInDestination) {
+          return `Le déplacement de "${action.folderName}" n'a pas pu être vérifié : le dossier apparaît encore dans son emplacement d'origine.`
+        }
+
+        if (!foundInDestination) {
+          return `Le déplacement de "${action.folderName}" a été exécuté, mais je n'ai pas pu confirmer sa présence dans "${action.destinationParent}".`
+        }
+
+        return `Le dossier "${action.folderName}" a bien été déplacé vers "${action.destinationParent}". J'ai vérifié qu'il apparaît dans le dossier de destination.`
+
+      } catch (error) {
+        return `Le déplacement du dossier "${action.folderName}" a échoué : ${error.message}`
+      }
+    }
+
+    if (isRefusal(userMessage)) {
+      pendingMove = null
+      return 'D’accord, le déplacement a été annulé.'
+    }
+
+    return `Le déplacement du dossier "${pendingMove.folderName}" est toujours en attente. Réponds "oui" pour confirmer ou "non" pour annuler.`
+  }
+
+  // 3. Nouvelle demande de suppression.
+  const deleteRequest = extractDeleteRequest(userMessage)
+
+  if (deleteRequest) {
+    try {
+      // Vérification de l'existence du dossier dans son emplacement.
+      const parentResult = await getFolders(deleteRequest.parentFolder)
+
+      if (!parentResult.success) {
+        return `Je n'ai pas pu consulter l'emplacement demandé : ${
+          parentResult.message || 'erreur inconnue'
+        }.`
+      }
+
+      if (
+        Array.isArray(parentResult.folders) &&
+        !parentResult.folders.includes(deleteRequest.folderName)
+      ) {
+        return `Je ne trouve pas le dossier "${deleteRequest.folderName}" ${
+          deleteRequest.parentFolder
+            ? `dans "${deleteRequest.parentFolder}"`
+            : 'à la racine'
+        }. Je n'ai donc pas demandé sa suppression.`
+      }
+
+      // Inspection de tous les éléments : dossiers et fichiers.
+      const folderPath = buildFolderPath(
+        deleteRequest.folderName,
+        deleteRequest.parentFolder
+      )
+
+      const contents = await getFolderContents(folderPath)
+
+      if (!contents.success) {
+        return `Je n'ai pas pu vérifier le contenu de "${deleteRequest.folderName}" : ${
+          contents.message || 'erreur inconnue'
+        }.`
+      }
+
+      const totalCount = Number(contents.totalCount) || 0
+
+      const location = deleteRequest.parentFolder
+        ? `dans "${deleteRequest.parentFolder}"`
+        : 'à la racine'
+
+      // Si le dossier n'est pas vide, on ne demande pas confirmation.
+      if (totalCount > 0) {
+        return `Le dossier "${deleteRequest.folderName}" existe ${location}, mais il n'est pas vide. ${formatFolderContents(contents)} Je ne peux pas le supprimer tant qu'il contient des éléments.`
+      }
+
+      // Le dossier est vide : demande de confirmation.
+      pendingDelete = deleteRequest
+      pendingCreateAfterDelete = extractCreateAfterDelete(userMessage)
+
+      let answer = `J'ai vérifié : le dossier "${deleteRequest.folderName}" existe ${location} et il est vide. Confirmez-vous sa suppression ?`
+
+      if (pendingCreateAfterDelete) {
+        answer += ` Après la suppression, je créerai le dossier "${pendingCreateAfterDelete.folderName}" à la racine.`
+      }
+
+      return answer
+
+    } catch (error) {
+      return `Je n'ai pas pu vérifier le dossier avant suppression : ${error.message}`
+    }
+  }
+
+  // 4. Nouvelle demande de déplacement.
+  const moveRequest = extractMoveRequest(userMessage)
+
+  if (moveRequest) {
+    pendingMove = moveRequest
+
+    const source = moveRequest.sourceParent
+      ? `depuis "${moveRequest.sourceParent}"`
+      : 'depuis la racine'
+
+    return `Confirmez-vous le déplacement du dossier "${moveRequest.folderName}" ${source} vers "${moveRequest.destinationParent}" ?`
+  }
+
+  // 5. Consultation des dossiers.
+  if (isFolderQuestion(userMessage)) {
+    try {
+      return await answerFolderQuestion(userMessage)
+    } catch (error) {
+      return `Je n'ai pas pu consulter les dossiers : ${error.message}`
+    }
+  }
+
+  // 6. Questions et demandes habituelles traitées par Ollama.
+  const messages = [
+    {
+      role: 'system',
+      content: SYSTEM_PROMPT
+    },
+    ...conversationHistory,
+    {
+      role: 'user',
+      content: userMessage
+    }
+  ]
+
   let response = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: {
@@ -250,105 +962,20 @@ GESTION DES FICHIERS ET DOSSIERS :
 
   let assistantMessage = data.message
 
-  // Exécuter les outils demandés par Llama
-  while (assistantMessage.tool_calls?.length) {
+  while (assistantMessage?.tool_calls?.length) {
     messages.push(assistantMessage)
 
     for (const tool of assistantMessage.tool_calls) {
-      if (tool.function.name === 'getSystemInfo') {
-        const agentResponse = await fetch(
-          `${AGENT_URL}/system-info`
-        )
-
-        if (!agentResponse.ok) {
-          throw new Error('Erreur agent système')
-        }
-
-        const result = await agentResponse.json()
-
-        messages.push({
-          role: 'tool',
-          tool_name: 'getSystemInfo',
-          content: JSON.stringify(result)
+      try {
+        await executeTool(tool, messages)
+      } catch (error) {
+        addToolResult(messages, tool.function.name, {
+          success: false,
+          message: error.message
         })
       }
-
-      if (tool.function.name === 'getDiskInfo') {
-  const result = await fetch(`${AGENT_URL}/disk-info`)
-  messages.push({
-    role: 'tool',
-    tool_name: 'getDiskInfo',
-    content: JSON.stringify(await result.json())
-  })
-}
-
-if (tool.function.name === 'getDateTime') {
-  const result = await fetch(`${AGENT_URL}/date-time`)
-  messages.push({
-    role: 'tool',
-    tool_name: 'getDateTime',
-    content: JSON.stringify(await result.json())
-  })
-}
-
-
-if (tool.function.name === 'getCountry') {
-  const result = await fetch(`${AGENT_URL}/country`)
-  messages.push({
-    role: 'tool',
-    tool_name: 'getCountry',
-    content: JSON.stringify(await result.json())
-  })
-}
-
-if (tool.function.name === 'getCity') {
-  const result = await fetch(`${AGENT_URL}/city`)
-  messages.push({
-    role: 'tool',
-    tool_name: 'getCity',
-    content: JSON.stringify(await result.json())
-  })
-}
-
-if (tool.function.name === 'getCoordinates') {
-  const result = await fetch(`${AGENT_URL}/coordinates`)
-  messages.push({
-    role: 'tool',
-    tool_name: 'getCoordinates',
-    content: JSON.stringify(await result.json())
-  })
-}
-
-if (tool.function.name === 'getAIInfo') {
-  const result = await fetch(`${AGENT_URL}/ai-info`)
-  messages.push({
-    role: 'tool',
-    tool_name: 'getAIInfo',
-    content: JSON.stringify(await result.json())
-  })
-}
-
-if (tool.function.name === 'getMeteo') {
-  const result = await fetch(`${AGENT_URL}/get-weather`)
-  messages.push({
-    role: 'tool',
-    tool_name: 'getMeteo',
-    content: JSON.stringify(await result.json())
-  })
-}
-
-
-
-
-
-
-
-//fin appel tool caling
     }
 
-    
-
-    // Renvoyer le résultat à Llama
     response = await fetch(`${OLLAMA_URL}/api/chat`, {
       method: 'POST',
       headers: {
@@ -371,5 +998,18 @@ if (tool.function.name === 'getMeteo') {
     assistantMessage = data.message
   }
 
-  return assistantMessage.content
+  const finalAnswer = assistantMessage?.content || ''
+
+  conversationHistory.push(
+    {
+      role: 'user',
+      content: userMessage
+    },
+    {
+      role: 'assistant',
+      content: finalAnswer
+    }
+  )
+
+  return finalAnswer
 }
