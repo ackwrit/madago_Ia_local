@@ -36,6 +36,9 @@ CAPACITÉS :
 - Tu peux récupérer les informations météorologiques.
 - Tu peux répondre aux questions générales grâce à ton modèle.
 - Tu peux gérer les dossiers avec les outils disponibles.
+- Tu peux créer des fichiers texte.
+- Tu peux lire le contenu des fichiers texte.
+- Tu peux enregistrer et modifier le contenu des fichiers texte.
 - Tu ne peux travailler que dans le dossier d'échange autorisé.
 - N'invente jamais une action ou un résultat.
 
@@ -53,6 +56,21 @@ GESTION DES DOSSIERS :
 - N'annonce jamais une opération réussie sans résultat positif de l'outil.
 - N'invente jamais de noms de dossiers.
 - Ne mélange jamais les dossiers de la racine avec ceux d'un sous-dossier.
+
+GESTION DES FICHIERS :
+- Tu peux créer des fichiers texte avec createTextFile.
+- Si aucune extension n'est indiquée, l'extension .txt est ajoutée automatiquement.
+- Tu peux lire un fichier avec readTextFile.
+- Tu peux enregistrer ou remplacer son contenu avec saveTextFile.
+- Pour modifier un fichier, commence par lire son contenu.
+- Pour une modification partielle, conserve le texte existant et applique uniquement les changements demandés.
+- Pour ajouter du texte à la fin, lis le fichier, conserve son contenu et ajoute le nouveau texte.
+- Utilise le chemin relatif exact du dossier parent.
+- Ne prétends jamais avoir créé, lu ou modifié un fichier sans résultat positif de l'outil.
+- N'invente jamais le contenu d'un fichier.
+- Ne crée jamais un fichier si un fichier portant déjà ce nom existe.
+- N'utilise pas saveTextFile pour créer un fichier qui n'existe pas.
+- Si le fichier n'existe pas, explique-le à l'utilisateur.
 
 CONFIRMATIONS :
 - Une suppression nécessite une confirmation.
@@ -201,6 +219,52 @@ async function moveFolderRequest(
   })
 }
 
+// --------------------------------------------------
+// GESTION DIRECTE DES FICHIERS TEXTE
+// --------------------------------------------------
+
+async function createTextFileRequest(fileName, parentFolder = '') {
+  return fetchAgentJson(`${AGENT_URL}/create-text-file`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      fileName,
+      parentFolder
+    })
+  })
+}
+
+async function readTextFileRequest(fileName, parentFolder = '') {
+  const query = new URLSearchParams({
+    fileName,
+    parentFolder
+  })
+
+  return fetchAgentJson(
+    `${AGENT_URL}/read-text-file?${query}`
+  )
+}
+
+async function saveTextFileRequest(
+  fileName,
+  content,
+  parentFolder = ''
+) {
+  return fetchAgentJson(`${AGENT_URL}/save-text-file`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      fileName,
+      content,
+      parentFolder
+    })
+  })
+}
+
 function cleanFolderName(name) {
   return name
     .trim()
@@ -303,12 +367,12 @@ function extractMoveRequest(message) {
 
 // Reconnaît les confirmations simples et détaillées.
 function isConfirmation(message) {
-  return /^(oui|ok|okay|d'accord|confirme|je confirme|vas-y|allez-y)(?:[\s,]+(?:je confirme|la suppression|le déplacement|supprime|déplace|deplace|vas-y|allez-y))?[.! ]*$/i
+  return /^(oui|o|ok|okay|d'accord|confirme|je confirme|vas-y|allez-y)[.! ]*$/i
     .test(message.trim())
 }
 
 function isRefusal(message) {
-  return /^(non|non merci|annule|annuler|je refuse|laisse tomber)[.! ]*$/i
+  return /^(non|n|annule|annuler|je refuse|laisse tomber)[.! ]*$/i
     .test(message.trim())
 }
 
@@ -597,6 +661,73 @@ const tools = [
         required: ['folderName']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'createTextFile',
+      description: "Crée un fichier texte vide dans un dossier existant. L'extension .txt est ajoutée automatiquement si elle est absente. Ne remplace jamais un fichier existant.",
+      parameters: {
+        type: 'object',
+        properties: {
+          fileName: {
+            type: 'string',
+            description: 'Nom du fichier à créer.'
+          },
+          parentFolder: {
+            type: 'string',
+            description: 'Chemin relatif du dossier parent. Vide pour la racine.'
+          }
+        },
+        required: ['fileName']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'readTextFile',
+      description: "Lit le contenu d'un fichier texte existant et retourne son contenu exact.",
+      parameters: {
+        type: 'object',
+        properties: {
+          fileName: {
+            type: 'string',
+            description: 'Nom du fichier à lire.'
+          },
+          parentFolder: {
+            type: 'string',
+            description: 'Chemin relatif du dossier parent. Vide pour la racine.'
+          }
+        },
+        required: ['fileName']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'saveTextFile',
+      description: "Enregistre ou remplace le contenu d'un fichier texte existant. Le fichier doit déjà exister.",
+      parameters: {
+        type: 'object',
+        properties: {
+          fileName: {
+            type: 'string',
+            description: 'Nom du fichier à modifier.'
+          },
+          content: {
+            type: 'string',
+            description: 'Texte complet à enregistrer dans le fichier.'
+          },
+          parentFolder: {
+            type: 'string',
+            description: 'Chemin relatif du dossier parent. Vide pour la racine.'
+          }
+        },
+        required: ['fileName', 'content']
+      }
+    }
   }
 ]
 
@@ -673,6 +804,43 @@ async function executeTool(tool, messages) {
       }
       break
 
+    case 'createTextFile':
+      result = await createTextFileRequest(
+        args.fileName,
+        args.parentFolder || ''
+      )
+      break
+
+    case 'readTextFile': {
+  console.log('LECTURE FICHIER - ARGUMENTS :', args)
+
+  const query = new URLSearchParams({
+    fileName: args.fileName,
+    parentFolder: args.parentFolder || ''
+  })
+
+  console.log(
+    'LECTURE FICHIER - URL :',
+    `${AGENT_URL}/read-text-file?${query}`
+  )
+
+  result = await fetchAgentJson(
+    `${AGENT_URL}/read-text-file?${query}`
+  )
+
+  console.log('LECTURE FICHIER - RÉSULTAT :', result)
+
+  break
+}
+
+    case 'saveTextFile':
+      result = await saveTextFileRequest(
+        args.fileName,
+        args.content,
+        args.parentFolder || ''
+      )
+      break
+
     default:
       result = {
         success: false,
@@ -687,8 +855,51 @@ async function executeTool(tool, messages) {
 // CONVERSATION
 // --------------------------------------------------
 
+function extractCreateTextFileRequest(message) {
+  const match = message.match(
+    /^(?:créer|crée|creer|cree)\s+(?:un\s+)?(?:fichier\s+texte\s+)?([^\s]+)(?:\s+dans\s+(?:le\s+dossier\s+)?(.+))?$/i
+  )
+
+  if (!match) return null
+
+  return {
+    fileName: cleanFolderName(match[1]),
+    parentFolder: match[2]
+      ? cleanFolderName(match[2])
+      : ''
+  }
+}
+
+
+
 export async function sendMessage(message) {
   const userMessage = message.trim()
+
+
+  // Création directe d'un fichier texte.
+const createFileRequest = extractCreateTextFileRequest(userMessage)
+
+if (createFileRequest) {
+  try {
+    const result = await createTextFileRequest(
+      createFileRequest.fileName,
+      createFileRequest.parentFolder
+    )
+
+    if (!result.success) {
+      return `Je n'ai pas pu créer le fichier "${createFileRequest.fileName}" : ${
+        result.message || 'erreur inconnue.'
+      }`
+    }
+
+    return `Le fichier "${result.fileName || createFileRequest.fileName}" a bien été créé dans "${createFileRequest.parentFolder || 'la racine'}".`
+
+  } catch (error) {
+    return `Erreur pendant la création du fichier : ${error.message}`
+  }
+}
+
+
 
   // 1. Confirmation d'une suppression.
   if (pendingDelete) {
@@ -715,7 +926,15 @@ export async function sendMessage(message) {
           }. La suppression n'a pas été lancée.`
         }
 
-        const totalCount = Number(contents.totalCount) || 0
+        const folders = Array.isArray(contents.folders)
+          ? contents.folders
+          : []
+
+        const files = Array.isArray(contents.files)
+          ? contents.files
+          : []
+
+        const totalCount = folders.length + files.length
 
         if (totalCount > 0) {
           return `Le dossier "${action.folderName}" contient maintenant des éléments. La suppression est annulée. ${formatFolderContents(contents)}`
@@ -878,7 +1097,15 @@ export async function sendMessage(message) {
         }.`
       }
 
-      const totalCount = Number(contents.totalCount) || 0
+      const folders = Array.isArray(contents.folders)
+        ? contents.folders
+        : []
+
+      const files = Array.isArray(contents.files)
+        ? contents.files
+        : []
+
+      const totalCount = folders.length + files.length
 
       const location = deleteRequest.parentFolder
         ? `dans "${deleteRequest.parentFolder}"`
@@ -960,7 +1187,14 @@ export async function sendMessage(message) {
     throw new Error(data.error || 'Erreur Ollama')
   }
 
+
+
   let assistantMessage = data.message
+
+
+    console.log('RÉPONSE BRUTE OLLAMA :', JSON.stringify(assistantMessage, null, 2))
+console.log('TOOL_CALLS :', assistantMessage?.tool_calls)
+console.log('CONTENT :', assistantMessage?.content)
 
   while (assistantMessage?.tool_calls?.length) {
     messages.push(assistantMessage)

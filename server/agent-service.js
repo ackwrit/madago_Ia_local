@@ -22,7 +22,10 @@ import {
   listFolders,
   listFolderContents,
   renameFolder,
-  moveFolder
+  moveFolder,
+  createTextFile,
+  readTextFile,
+  saveTextFile
 } from '../electron/agents/exchange-agent.js'
 
 
@@ -166,6 +169,70 @@ const server = createServer(async (req, res) => {
       const folderPath = url.searchParams.get('folderPath') || ''
 
       const result = await listFolderContents(folderPath)
+
+      return res.end(JSON.stringify(result))
+    } catch (error) {
+      res.writeHead(400)
+      return res.end(JSON.stringify({
+        success: false,
+        message: error.message
+      }))
+    }
+  }
+
+
+  // CRÉER UN FICHIER TEXTE
+  if (req.method === 'POST' && req.url === '/create-text-file') {
+    try {
+      const { fileName, parentFolder = '' } = await readBody()
+
+      const result = await createTextFile(fileName, parentFolder)
+
+      return res.end(JSON.stringify(result))
+    } catch (error) {
+      res.writeHead(400)
+      return res.end(JSON.stringify({
+        success: false,
+        message: error.message
+      }))
+    }
+  }
+
+
+  // LIRE UN FICHIER TEXTE
+  if (req.method === 'GET' && req.url.startsWith('/read-text-file')) {
+    try {
+      const url = new URL(req.url, 'http://127.0.0.1:3001')
+      const fileName = url.searchParams.get('fileName')
+      const parentFolder = url.searchParams.get('parentFolder') || ''
+
+      const result = await readTextFile(fileName, parentFolder)
+
+      return res.end(JSON.stringify(result))
+    } catch (error) {
+      res.writeHead(400)
+      return res.end(JSON.stringify({
+        success: false,
+        message: error.message
+      }))
+    }
+  }
+
+
+  // ENREGISTRER DU TEXTE DANS UN FICHIER
+  if (req.method === 'POST' && req.url === '/save-text-file') {
+    try {
+      const {
+        fileName,
+        content,
+        parentFolder = ''
+      } = await readBody()
+
+      const result = await saveTextFile(
+        fileName,
+        content,
+        parentFolder
+      )
 
       return res.end(JSON.stringify(result))
     } catch (error) {

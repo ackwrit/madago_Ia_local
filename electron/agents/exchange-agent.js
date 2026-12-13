@@ -1,8 +1,9 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { path_directory } from "../../global/constante";
 
-const EXCHANGE_DIR = "/Volumes/samsung/IA_TEST";
+const EXCHANGE_DIR = path_directory;
 
 // Vérifie que le chemin reste dans le dossier d'échange
 function getSafePath(folderPath = "") {
@@ -22,6 +23,25 @@ function getSafePath(folderPath = "") {
   }
 
   return fullPath;
+}
+
+// Vérifie le nom d'un fichier et ajoute .txt si nécessaire
+function getSafeFileName(fileName) {
+  if (
+    typeof fileName !== "string" ||
+    !fileName.trim() ||
+    fileName.includes("\0") ||
+    fileName.includes("/") ||
+    fileName.includes("\\") ||
+    fileName === "." ||
+    fileName === ".."
+  ) {
+    throw new Error("Nom de fichier invalide.");
+  }
+
+  const name = fileName.trim();
+
+  return path.extname(name) ? name : `${name}.txt`;
 }
 
 // Créer un dossier, éventuellement dans un autre dossier
@@ -90,7 +110,6 @@ export async function listFolderContents(folderPath = "") {
       throw new Error("Le chemin indiqué n'est pas un dossier.");
     }
 
-    // withFileTypes permet également de voir les fichiers cachés.
     const entries = await fs.readdir(fullPath, {
       withFileTypes: true
     });
@@ -121,6 +140,120 @@ export async function listFolderContents(folderPath = "") {
     return {
       success: false,
       message: error.message
+    };
+  }
+}
+
+// Créer un fichier texte vide
+export async function createTextFile(fileName, parentFolder = "") {
+  try {
+    const safeName = getSafeFileName(fileName);
+    const parentPath = getSafePath(parentFolder);
+    const filePath = getSafePath(
+      path.join(parentFolder, safeName)
+    );
+
+    const parentStat = await fs.stat(parentPath);
+
+    if (!parentStat.isDirectory()) {
+      throw new Error("L'emplacement indiqué n'est pas un dossier.");
+    }
+
+    // wx empêche d'écraser un fichier existant
+    await fs.writeFile(filePath, "", {
+      encoding: "utf8",
+      flag: "wx"
+    });
+
+    return {
+      success: true,
+      message: `Le fichier ${safeName} a été créé.`,
+      fileName: safeName,
+      path: filePath
+    };
+
+  } catch (error) {
+    return {
+      success: false,
+      message: error.code === "EEXIST"
+        ? "Un fichier portant déjà ce nom existe."
+        : error.code === "ENOENT"
+          ? "Le dossier de destination n'existe pas."
+          : error.message
+    };
+  }
+}
+
+// Lire le contenu d'un fichier texte
+export async function readTextFile(fileName, parentFolder = "") {
+  try {
+    const safeName = getSafeFileName(fileName);
+    const filePath = getSafePath(
+      path.join(parentFolder, safeName)
+    );
+
+    const stat = await fs.stat(filePath);
+
+    if (!stat.isFile()) {
+      throw new Error("Le chemin indiqué n'est pas un fichier.");
+    }
+
+    const content = await fs.readFile(filePath, "utf8");
+
+    return {
+      success: true,
+      fileName: safeName,
+      path: filePath,
+      content,
+      size: stat.size
+    };
+
+  } catch (error) {
+    return {
+      success: false,
+      message: error.code === "ENOENT"
+        ? "Le fichier demandé n'existe pas."
+        : error.message
+    };
+  }
+}
+
+// Enregistrer du texte dans un fichier existant
+export async function saveTextFile(fileName, content, parentFolder = "") {
+  try {
+    if (typeof content !== "string") {
+      throw new Error("Le contenu à enregistrer doit être du texte.");
+    }
+
+    const safeName = getSafeFileName(fileName);
+    const filePath = getSafePath(
+      path.join(parentFolder, safeName)
+    );
+
+    const stat = await fs.stat(filePath);
+
+    if (!stat.isFile()) {
+      throw new Error("Le chemin indiqué n'est pas un fichier.");
+    }
+
+    await fs.writeFile(filePath, content, {
+      encoding: "utf8"
+    });
+
+    return {
+      success: true,
+      message: `Le fichier ${safeName} a été enregistré.`,
+      fileName: safeName,
+      path: filePath,
+      size: Buffer.byteLength(content, "utf8")
+    };
+
+  } catch (error) {
+    return {
+      success: false,
+      message: error.code === "ENOENT"
+        ? "Le fichier demandé n'existe pas."
+        : error.message
     };
   }
 }
@@ -191,22 +324,18 @@ export async function moveFolder(
       path.join(destinationParent, folderName)
     );
 
-    // Vérifier que le dossier source existe
     const sourceStat = await fs.stat(sourcePath);
 
     if (!sourceStat.isDirectory()) {
       throw new Error("Le dossier source n'est pas un dossier valide.");
     }
 
-    // Vérifier que la destination existe et est un dossier
     const destinationStat = await fs.stat(destinationDirectory);
 
     if (!destinationStat.isDirectory()) {
       throw new Error("Le dossier de destination est invalide.");
     }
 
-    // Empêcher de déplacer un dossier dans lui-même
-    // ou dans l'un de ses sous-dossiers
     const relativeDestination = path.relative(
       sourcePath,
       destinationDirectory
@@ -225,7 +354,6 @@ export async function moveFolder(
       );
     }
 
-    // Vérifier qu'aucun élément ne porte déjà ce nom à destination
     try {
       await fs.access(destinationPath);
 
@@ -239,7 +367,6 @@ export async function moveFolder(
       }
     }
 
-    // Effectuer le déplacement
     await fs.rename(sourcePath, destinationPath);
 
     return {
@@ -276,7 +403,6 @@ export async function deleteFolder(folderName, parentFolder = "") {
       throw new Error("Le chemin indiqué n'est pas un dossier.");
     }
 
-    // Vérifier le contenu avant de tenter la suppression.
     const contents = await listFolderContents(
       path.join(parentFolder, folderName)
     );
