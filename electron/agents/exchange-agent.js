@@ -1,7 +1,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { path_directory } from "../../global/constante";
+import { path_directory } from "../../global/constante.js";
 
 const EXCHANGE_DIR = path_directory;
 

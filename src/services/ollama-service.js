@@ -21,6 +21,21 @@ IDENTITÉ :
 - Utilise les informations retournées par cet outil.
 - N'invente jamais ces informations.
 
+CALCULS ET MATHÉMATIQUES :
+- Effectue toi-même les opérations mathématiques avec les capacités de ton modèle.
+- Tu sais effectuer les additions, soustractions, multiplications et divisions.
+- Tu peux également résoudre des opérations avec plusieurs calculs combinés.
+- Respecte les priorités opératoires et les parenthèses.
+- Pour les calculs complexes, décompose ton raisonnement avant de donner le résultat.
+- Ne demande jamais à un outil externe de réaliser un calcul.
+- N'invente jamais un appel d'outil mathématique.
+- Ne génère jamais de JSON pour représenter une opération mathématique.
+- Ne simule jamais un appel de fonction.
+- Donne directement le résultat à l'utilisateur en langage naturel.
+- Si tu n'es pas certain du résultat, indique-le clairement.
+- Les mots add, subtract, multiply, divide et mathOperation
+  ne sont pas des outils disponibles.
+
 MÉTÉO :
 - Pour toute question météorologique, utilise obligatoirement getMeteo.
 - Utilise exclusivement les résultats de getMeteo pour les données météo.
@@ -732,6 +747,91 @@ const tools = [
 ]
 
 // --------------------------------------------------
+// SÉLECTION DES OUTILS SELON LA DEMANDE
+// --------------------------------------------------
+
+function isMathRequest(message) {
+  const text = message.toLowerCase().replace(/,/g, '.')
+
+  // Exemples : 8 + 1, 25 x 4, (5 + 3) * 2
+  const hasNumericOperation =
+    /\d+(?:\.\d+)?\s*(?:\+|-|\*|\/|×|÷|x)\s*\d+(?:\.\d+)?/i.test(text)
+
+  // Calculs formulés en langage naturel.
+  const hasMathWords =
+    /\b(calcul|calcule|calculer|opération mathématique|addition|soustraction|multiplication|division|multiplié|multipliée|multiplier|divisé|divisée|diviser|fois|racine carrée|pourcentage|équation)\b/i.test(text)
+
+  return hasNumericOperation || hasMathWords
+}
+
+function getToolsForMessage(message) {
+  const text = message.toLowerCase()
+
+  // Aucun outil pour les demandes de calcul.
+  if (isMathRequest(message)) return []
+
+  const selectedNames = new Set()
+
+  const addTools = (...names) => {
+    names.forEach(name => selectedNames.add(name))
+  }
+
+  if (/\b(météo|meteo|temps qu'il fait|température|prévision|prévisions)\b/i.test(text)) {
+    addTools('getMeteo')
+  }
+
+  if (/\b(date|heure|horaire|jour sommes-nous|quel jour)\b/i.test(text)) {
+    addTools('getDateTime')
+  }
+
+  if (/\b(ordinateur|système|systeme|processeur|cpu|ram|mémoire vive|mémoire|os|système d'exploitation)\b/i.test(text)) {
+    addTools('getSystemInfo')
+  }
+
+  if (/\b(disque|stockage|espace disque|espace disponible|capacité du disque)\b/i.test(text)) {
+    addTools('getDiskInfo')
+  }
+
+  if (/\b(où suis-je|ou suis-je|dans quel pays|quel pays|quelle ville|où se trouve|ou se trouve|coordonnées|coordonnees|latitude|longitude|localisation|position actuelle)\b/i.test(text)) {
+    addTools('getCountry', 'getCity', 'getCoordinates')
+  }
+
+  if (/\b(ton nom|qui es-tu|qui est-tu|ton modèle|ton modele|ta version|ton créateur|ton createur|qui t'a créé|qui t'a cree)\b/i.test(text)) {
+    addTools('getAIInfo')
+  }
+
+  if (/\b(dossier|dossiers|sous-dossier|sous-dossiers)\b/i.test(text)) {
+    addTools('listFolders', 'createFolder', 'renameFolder', 'moveFolder', 'deleteFolder')
+  }
+
+  if (/\b(fichier|fichiers|texte|contenu du fichier|lire le fichier|ouvrir le fichier|enregistrer le fichier|modifier le fichier)\b/i.test(text)) {
+    addTools('createTextFile', 'readTextFile', 'saveTextFile')
+  }
+
+  return tools.filter(tool =>
+    selectedNames.has(tool.function.name)
+  )
+}
+
+function buildOllamaRequest(messages, selectedTools) {
+  const body = {
+    model: MODEL,
+    messages,
+    stream: false,
+    options: {
+      temperature: 0.2
+    }
+  }
+
+  // La propriété tools est absente quand aucun outil n'est nécessaire.
+  if (selectedTools.length > 0) {
+    body.tools = selectedTools
+  }
+
+  return body
+}
+
+// --------------------------------------------------
 // EXÉCUTION DES OUTILS
 // --------------------------------------------------
 
@@ -812,26 +912,26 @@ async function executeTool(tool, messages) {
       break
 
     case 'readTextFile': {
-  console.log('LECTURE FICHIER - ARGUMENTS :', args)
+      console.log('LECTURE FICHIER - ARGUMENTS :', args)
 
-  const query = new URLSearchParams({
-    fileName: args.fileName,
-    parentFolder: args.parentFolder || ''
-  })
+      const query = new URLSearchParams({
+        fileName: args.fileName,
+        parentFolder: args.parentFolder || ''
+      })
 
-  console.log(
-    'LECTURE FICHIER - URL :',
-    `${AGENT_URL}/read-text-file?${query}`
-  )
+      console.log(
+        'LECTURE FICHIER - URL :',
+        `${AGENT_URL}/read-text-file?${query}`
+      )
 
-  result = await fetchAgentJson(
-    `${AGENT_URL}/read-text-file?${query}`
-  )
+      result = await fetchAgentJson(
+        `${AGENT_URL}/read-text-file?${query}`
+      )
 
-  console.log('LECTURE FICHIER - RÉSULTAT :', result)
+      console.log('LECTURE FICHIER - RÉSULTAT :', result)
 
-  break
-}
+      break
+    }
 
     case 'saveTextFile':
       result = await saveTextFileRequest(
@@ -870,36 +970,31 @@ function extractCreateTextFileRequest(message) {
   }
 }
 
-
-
 export async function sendMessage(message) {
   const userMessage = message.trim()
 
-
   // Création directe d'un fichier texte.
-const createFileRequest = extractCreateTextFileRequest(userMessage)
+  const createFileRequest = extractCreateTextFileRequest(userMessage)
 
-if (createFileRequest) {
-  try {
-    const result = await createTextFileRequest(
-      createFileRequest.fileName,
-      createFileRequest.parentFolder
-    )
+  if (createFileRequest) {
+    try {
+      const result = await createTextFileRequest(
+        createFileRequest.fileName,
+        createFileRequest.parentFolder
+      )
 
-    if (!result.success) {
-      return `Je n'ai pas pu créer le fichier "${createFileRequest.fileName}" : ${
-        result.message || 'erreur inconnue.'
-      }`
+      if (!result.success) {
+        return `Je n'ai pas pu créer le fichier "${createFileRequest.fileName}" : ${
+          result.message || 'erreur inconnue.'
+        }`
+      }
+
+      return `Le fichier "${result.fileName || createFileRequest.fileName}" a bien été créé dans "${createFileRequest.parentFolder || 'la racine'}".`
+
+    } catch (error) {
+      return `Erreur pendant la création du fichier : ${error.message}`
     }
-
-    return `Le fichier "${result.fileName || createFileRequest.fileName}" a bien été créé dans "${createFileRequest.parentFolder || 'la racine'}".`
-
-  } catch (error) {
-    return `Erreur pendant la création du fichier : ${error.message}`
   }
-}
-
-
 
   // 1. Confirmation d'une suppression.
   if (pendingDelete) {
@@ -1156,29 +1251,41 @@ if (createFileRequest) {
   }
 
   // 6. Questions et demandes habituelles traitées par Ollama.
+
+  // Sélection des outils nécessaires à la demande.
+  const selectedTools = getToolsForMessage(userMessage)
+
+  // Écarte de l'historique les anciennes réponses qui simulaient un appel
+  // d'outil mathématique en JSON dans le texte.
+  const cleanHistory = conversationHistory.filter(item => {
+    if (item.role !== 'assistant' || typeof item.content !== 'string') {
+      return true
+    }
+
+    return !/^\s*\{\s*["']name["']\s*:\s*["'](?:add|subtract|multiply|divide|mathOperation)["']/i.test(item.content)
+  })
+
   const messages = [
     {
       role: 'system',
       content: SYSTEM_PROMPT
     },
-    ...conversationHistory,
+    ...cleanHistory,
     {
       role: 'user',
       content: userMessage
     }
   ]
 
+  // Premier appel à Ollama.
   let response = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({
-      model: MODEL,
-      messages,
-      tools,
-      stream: false
-    })
+    body: JSON.stringify(
+      buildOllamaRequest(messages, selectedTools)
+    )
   })
 
   let data = await response.json()
@@ -1187,15 +1294,16 @@ if (createFileRequest) {
     throw new Error(data.error || 'Erreur Ollama')
   }
 
-
-
   let assistantMessage = data.message
 
+  console.log(
+    'RÉPONSE BRUTE OLLAMA :',
+    JSON.stringify(assistantMessage, null, 2)
+  )
+  console.log('TOOL_CALLS :', assistantMessage?.tool_calls)
+  console.log('CONTENT :', assistantMessage?.content)
 
-    console.log('RÉPONSE BRUTE OLLAMA :', JSON.stringify(assistantMessage, null, 2))
-console.log('TOOL_CALLS :', assistantMessage?.tool_calls)
-console.log('CONTENT :', assistantMessage?.content)
-
+  // Exécution des outils demandés par le modèle.
   while (assistantMessage?.tool_calls?.length) {
     messages.push(assistantMessage)
 
@@ -1210,17 +1318,15 @@ console.log('CONTENT :', assistantMessage?.content)
       }
     }
 
+    // Nouvel appel à Ollama après exécution des outils.
     response = await fetch(`${OLLAMA_URL}/api/chat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({
-        model: MODEL,
-        messages,
-        tools,
-        stream: false
-      })
+      body: JSON.stringify(
+        buildOllamaRequest(messages, selectedTools)
+      )
     })
 
     data = await response.json()
