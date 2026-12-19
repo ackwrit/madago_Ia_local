@@ -276,8 +276,14 @@ const server = createServer(async (req, res) => {
 
 
   // MÉTÉO
-  if (req.method === 'GET' && req.url === '/get-weather') {
-    const result = await getMeteo()
+  if (req.method === 'GET' && req.url.startsWith('/get-weather')) {
+    const url = new URL(req.url, 'http://localhost:3001')
+
+    // Date demandée (aujourd'hui par défaut)
+    const date = url.searchParams.get('date') || "aujourd'hui"
+
+    const result = await getMeteo(date)
+
     return res.end(JSON.stringify(result))
   }
 

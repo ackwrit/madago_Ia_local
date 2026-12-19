@@ -563,8 +563,14 @@ const tools = [
       description: "Récupère les conditions météorologiques actuelles et les prévisions.",
       parameters: {
         type: 'object',
-        properties: {},
-        required: []
+        properties: {
+          date : {
+            type :'string',
+            description: "Date ou expression temporelle recherchée : aujourd'hui, demain, après-demain, etc. Utiliser aujourd'hui si aucune date n'est précisée."
+
+          }
+        },
+        required: ['date']
       }
     }
   },
@@ -776,9 +782,11 @@ function getToolsForMessage(message) {
     names.forEach(name => selectedNames.add(name))
   }
 
-  if (/\b(météo|meteo|temps qu'il fait|température|prévision|prévisions)\b/i.test(text)) {
-    addTools('getMeteo')
-  }
+  if (
+  /\b(météo|meteo|temps|température|temperature|prévision|prévisions|pleuvoir|pluie|neiger|neige|ensoleillé|ensoleillée|nuageux|nuageuse|averses|orage|fera beau|fera chaud|fera froid)\b/i.test(text)
+) {
+  addTools('getMeteo')
+}
 
   if (/\b(date|heure|horaire|jour sommes-nous|quel jour)\b/i.test(text)) {
     addTools('getDateTime')
@@ -870,7 +878,11 @@ async function executeTool(tool, messages) {
       break
 
     case 'getMeteo':
-      result = await fetchAgentJson(`${AGENT_URL}/get-weather`)
+       const date = args.date || "aujourd'hui"
+
+      const query = new URLSearchParams({ date })
+
+      result = await fetchAgentJson(`${AGENT_URL}/get-weather?${query}`)
       break
 
     case 'listFolders':

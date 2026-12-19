@@ -1,8 +1,12 @@
-  
+
 import {
     getCoordinates,
     getCity
 } from "../../electron/agents/location-agent.js";
+
+import {
+    resolveDate
+} from "../../electron/agents/time-agent.js";
 
 function getWeatherDescription(code) {
     const descriptions = {
@@ -39,9 +43,17 @@ function getWeatherDescription(code) {
     return descriptions[code] || "Conditions météorologiques inconnues";
 }
 
-
-export async function getMeteo() {
+export async function getMeteo(dateExpression = "aujourd'hui") {
     try {
+        // Résolution de la date demandée
+        const target = resolveDate(dateExpression);
+
+        if (!target || !target.dateISO) {
+            throw new Error(
+                `Date non comprise : ${dateExpression}`
+            );
+        }
+
         // Récupération de la localisation
         const coordinates = await getCoordinates();
         const city = await getCity();
@@ -53,9 +65,18 @@ export async function getMeteo() {
             throw new Error("Coordonnées GPS introuvables");
         }
 
-        // Appel Open-Meteo
+        // Préparation des paramètres Open-Meteo
+        const params = new URLSearchParams({
+            latitude: coordinates.latitude,
+            longitude: coordinates.longitude,
+            current: "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m",
+            daily: "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
+            timezone: "auto",
+            forecast_days: "16"
+        });
+
         const response = await fetch(
-            `https://api.open-meteo.com/v1/forecast?latitude=${coordinates.latitude}&longitude=${coordinates.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto`
+            `https://api.open-meteo.com/v1/forecast?${params}`
         );
 
         if (!response.ok) {
@@ -64,16 +85,35 @@ export async function getMeteo() {
 
         const result = await response.json();
 
-        // Préparation des données météo
+        // Recherche de la journée demandée
+        const index = result.daily.time.indexOf(target.dateISO);
+
+        if (index === -1) {
+            throw new Error(
+                `Prévisions indisponibles pour le ${target.dateISO}`
+            );
+        }
+
         const current = result.current;
+        const daily = result.daily;
+        console.log("Date demandée :", target.dateISO);
+        console.log("Date récupérée :", result.daily.time[index]);
 
         return {
             location: city,
+
             coordinates: {
                 latitude: coordinates.latitude,
                 longitude: coordinates.longitude
             },
 
+            requestedDate: {
+                expression: dateExpression,
+                date: target.date,
+                dateISO: target.dateISO
+            },
+
+            // Météo actuelle
             current: {
                 temperature: current.temperature_2m,
                 apparentTemperature: current.apparent_temperature,
@@ -84,11 +124,26 @@ export async function getMeteo() {
                 description: getWeatherDescription(current.weather_code)
             },
 
+            // Prévisions du jour demandé
+            forecast: {
+                date: daily.time[index],
+                temperatureMax: daily.temperature_2m_max[index],
+                temperatureMin: daily.temperature_2m_min[index],
+                precipitationProbability:
+                    daily.precipitation_probability_max[index],
+                weatherCode: daily.weather_code[index],
+                description: getWeatherDescription(
+                    daily.weather_code[index]
+                )
+            },
+
+            // Conservation des données quotidiennes
             daily: {
-                dates: result.daily.time,
-                temperatureMax: result.daily.temperature_2m_max,
-                temperatureMin: result.daily.temperature_2m_min,
-                precipitationProbability: result.daily.precipitation_probability_max
+                dates: daily.time,
+                temperatureMax: daily.temperature_2m_max,
+                temperatureMin: daily.temperature_2m_min,
+                precipitationProbability:
+                    daily.precipitation_probability_max
             },
 
             timezone: result.timezone
